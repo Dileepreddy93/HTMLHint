@@ -1,0 +1,57 @@
+---
+name: Verify Windows config discovery
+'on':
+  push:
+    branches: ['ci/verify-190-4aa12351']
+permissions:
+  contents: read
+jobs:
+  cli:
+    if: github.repository == 'Dileepreddy93/HTMLHint' && github.actor == 'Dileepreddy93'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4aa123519061e58a88c8ddfd729b387f59ff5a73
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run build
+      - name: Run focused CLI tests
+        run: npm test -- --runInBand test/cli/config-search.spec.js test/cli/config-missing.spec.js test/cli/glob-targets.spec.js test/cli/parse-glob.spec.js
+      - name: Compare literal glob, expanded file arguments and explicit config
+        if: success() || failure()
+        shell: bash
+        run: |
+          node <<'NODE'
+          const assert = require('node:assert/strict')
+          const {spawnSync} = require('node:child_process')
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const cli = path.resolve('bin/htmlhint')
+          const cwd = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'config-'))
+          const files = ['src/a.html', 'src/sub/b.html']
+          fs.mkdirSync(path.join(cwd, 'src/sub'), {recursive: true})
+          fs.writeFileSync(path.join(cwd, '.htmlhintrc'), '{"meta-viewport-require":true}')
+          fs.writeFileSync(path.join(cwd, 'src/.htmlhintrc'), '{"h1-require":true}')
+          for (const file of files) {
+            fs.writeFileSync(path.join(cwd, file), '<!DOCTYPE html><html><head><title>Test</title></head><body></body></html>')
+          }
+          for (const args of [['src/**/*.html'], files, ['--config','src/.htmlhintrc','src/**/*.html']]) {
+            const result = spawnSync(process.execPath, [cli,'--format','json',...args], {cwd,encoding:'utf8',timeout:15000})
+            if (result.error) throw result.error
+            assert.equal(result.status, 1, result.stderr)
+            const parsed = JSON.parse(result.stdout)
+            assert.deepEqual(parsed.flatMap(x=>x.messages.map(m=>m.rule.id)), ['h1-require','h1-require'])
+            console.log('Validated CLI', JSON.stringify(args), process.version)
+          }
+          NODE
+      - run: npm run lint
